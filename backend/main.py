@@ -211,6 +211,61 @@ def update_rule(rule_key: str, payload: RuleUpdate, db: Session = Depends(get_db
         raise HTTPException(404, "Rule not found.")
     rule.content = payload.content
     if payload.active is not None:
+
+import os
+import json
+import urllib.request
+from pydantic import BaseModel
+
+class CouncilRequest(BaseModel):
+    topic: str
+    modern_lens: str = ""
+    members: list[str] = [
+        "John Steinbeck", "J.R.R. Tolkien", "Malcolm X", "Maya Angelou",
+        "James Baldwin", "Don DeLillo", "George Orwell", "Erich Maria Remarque",
+        "J.D. Salinger", "H.P. Lovecraft", "Shoggoth", "Nathan (Founder)"
+    ]
+
+@app.post("/council/round")
+def convene_council(req: CouncilRequest):
+    api_key = os.getenv("MODEL_API_KEY")
+    if not api_key:
+        return {"error": "MODEL_API_KEY is not set in Render environment variables."}
+
+    lens_note = f"\nActive Modern Lens: {req.modern_lens}" if req.modern_lens else ""
+    roster = ", ".join(req.members)
+
+    prompt = (
+        f"You are orchestrating 'The Round Table', an intellectual council featuring: {roster}.\n"
+        f"{lens_note}\n"
+        f"Topic for deliberation: {req.topic}\n\n"
+        "Rules:\n"
+        "- Each member speaks in their authentic voice and perspective.\n"
+        "- Encourage genuine disagreement and anti-conformity—do not make everyone agree.\n"
+        "- Keep each response concise (2–4 sentences).\n"
+        "- Return ONLY valid JSON as an array of objects: "
+        '[{"seat": "Member Name", "message": "Their statement"}].'
+    )
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key={api_key}"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json"}
+    }
+
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST"
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        text = data["candidates"][0]["content"]["parts"][0]["text"]
+        return {"topic": req.topic, "dialogue": json.loads(text)}
+    except Exception as e:
+        return {"error": str(e)}        
         rule.active = payload.active
     db.commit()
     return {"updated": rule.key, "title": rule.title, "active": rule.active}
