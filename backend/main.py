@@ -299,7 +299,7 @@ def council_seat_turn(req: SeatTurnRequest, db: Session = Depends(get_db)):
     )
 
     # Uses faster model so each seat pops in within ~2–4 seconds
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}]
     }
