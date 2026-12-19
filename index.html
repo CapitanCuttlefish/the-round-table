@@ -626,74 +626,108 @@
     }
 
     async function conveneCouncil() {
-      const topic = document.getElementById('council-topic').value.trim();
-      const status = document.getElementById('council-status');
-      const output = document.getElementById('council-output');
-      const btn = document.getElementById('convene-btn');
-      const stopBtn = document.getElementById('stop-btn');
+  const topic = document.getElementById('council-topic').value.trim();
+  const status = document.getElementById('council-status');
+  const output = document.getElementById('council-output');
+  const btn = document.getElementById('convene-btn');
+  const stopBtn = document.getElementById('stop-btn');
 
-      if (!topic) {
-        status.textContent = 'Please enter or speak a topic first.';
-        status.className = 'text-xs font-medium text-crimson';
-        return;
+  if (!topic) {
+    status.textContent = 'Please enter or speak a topic first.';
+    status.className = 'text-xs font-medium text-crimson';
+    return;
+  }
+
+  stopRequested = false;
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  btn.disabled = true;
+  btn.classList.add('opacity-60', 'cursor-not-allowed');
+  stopBtn.classList.remove('hidden');
+  output.innerHTML = '';
+
+  const history = [];
+  const speakerQueue = [];
+  let isSpeaking = false;
+  let spokenCount = 0;
+
+  status.textContent = `Summoning all ${COUNCIL_SEATS.length} minds...`;
+  status.className = 'text-xs font-medium text-brass animate-pulse';
+
+  async function processQueue() {
+    if (isSpeaking || stopRequested) return;
+    isSpeaking = true;
+
+    while (speakerQueue.length > 0 && !stopRequested) {
+      const data = speakerQueue.shift();
+      spokenCount++;
+      history.push({ seat: data.seat, message: data.message });
+
+      status.textContent = `${data.seat} is speaking (${spokenCount}/${COUNCIL_SEATS.length})...`;
+      status.className = 'text-xs font-medium text-brass animate-pulse';
+
+      const card = document.createElement('div');
+      card.className = 'p-4 rounded-xl bg-obsidian border border-white/10 border-l-4 border-l-brass fade-in';
+      card.innerHTML = `
+        <div class="flex items-center justify-between gap-2 mb-1.5">
+          <strong class="font-serif text-sm text-brass">${data.seat}</strong>
+          <button onclick="speakText(${JSON.stringify(data.seat + ': ' + data.message)})"
+            class="text-[11px] text-ash hover:text-brass transition">Read Aloud</button>
+        </div>
+        <p class="text-sm text-parchment/90 leading-relaxed">${data.message}</p>
+      `;
+      output.appendChild(card);
+      card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+      if (!stopRequested && document.getElementById('auto-speak-toggle').checked) {
+        await speakText(`${data.seat} says: ${data.message}`);
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
       }
+    }
 
-      stopRequested = false;
-      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-      btn.disabled = true;
-      btn.classList.add('opacity-60', 'cursor-not-allowed');
-      stopBtn.classList.remove('hidden');
-      output.innerHTML = '';
+    isSpeaking = false;
+  }
 
-      const history = [];
-      for (let i = 0; i < COUNCIL_SEATS.length; i++) {
-        if (stopRequested) break;
-        const seat = COUNCIL_SEATS[i];
-        status.textContent = `${seat} is speaking (${i + 1}/${COUNCIL_SEATS.length})...`;
-        status.className = 'text-xs font-medium text-brass animate-pulse';
-
-        try {
-          const res = await fetch(`${API_BASE}/council/seat`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ topic, seat, history })
-          });
-          if (res.status === 503) throw new Error('The Round Table is paused by the Founder (HTTP 503).');
-          const data = await res.json();
-          if (data.error) throw new Error(data.error);
-
-          history.push({ seat: data.seat, message: data.message });
-          const card = document.createElement('div');
-          card.className = 'p-4 rounded-xl bg-obsidian border border-white/10 border-l-4 border-l-brass fade-in';
-          card.innerHTML = `
-            <div class="flex items-center justify-between gap-2 mb-1.5">
-              <strong class="font-serif text-sm text-brass">${data.seat}</strong>
-              <button onclick="speakText(${JSON.stringify(data.seat + ': ' + data.message)})" class="text-[11px] text-ash hover:text-brass">🔊 Replay</button>
-            </div>
-            <p class="text-sm text-parchment/90 leading-relaxed">${data.message}</p>
-          `;
-          output.appendChild(card);
-          card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-          if (!stopRequested && document.getElementById('auto-speak-toggle').checked) {
-            await speakText(`${data.seat} says: ${data.message}`);
-          }
-        } catch (err) {
-          status.textContent = 'Error: ' + err.message;
-          status.className = 'text-xs font-medium text-crimson';
-          showToast(err.message, 'error');
-          break;
-        }
+  // Fire all seats in parallel so whoever is ready first joins the queue first
+  const requests = COUNCIL_SEATS.map(async (seat) => {
+    try {
+      const res = await fetch(`${API_BASE}/council/seat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ topic, seat, history })
+      });
+      if (res.status === 503) {
+        throw new Error('The Round Table is paused by the Founder (HTTP 503).');
       }
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
 
       if (!stopRequested) {
-        status.textContent = 'Deliberation complete.';
-        status.className = 'text-xs font-medium text-emerald';
+        speakerQueue.push({ seat: data.seat || seat, message: data.message });
+        processQueue();
       }
-      stopBtn.classList.add('hidden');
-      btn.disabled = false;
-      btn.classList.remove('opacity-60', 'cursor-not-allowed');
+    } catch (err) {
+      console.warn(`${seat} skipped:`, err.message);
+      showToast(`${seat} skipped: ${err.message}`, 'error');
     }
+  });
+
+  await Promise.allSettled(requests);
+
+  // Wait for the speaker queue to finish draining before marking complete
+  while (speakerQueue.length > 0 || isSpeaking) {
+    if (stopRequested) break;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+
+  if (!stopRequested) {
+    status.textContent = 'Deliberation complete.';
+    status.className = 'text-xs font-medium text-emerald';
+  }
+  stopBtn.classList.add('hidden');
+  btn.disabled = false;
+  btn.classList.remove('opacity-60', 'cursor-not-allowed');
+}
 
     // --- TAB 1: COUNCIL CHAMBER ROSTER ---
     async function loadMembers() {
