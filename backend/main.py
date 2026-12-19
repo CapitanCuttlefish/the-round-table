@@ -249,7 +249,7 @@ def convene_council(req: CouncilRequest, db: Session = Depends(get_db)):
         '[{"seat": "Member Name", "message": "Their statement"}].'
         )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"}
