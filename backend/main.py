@@ -347,7 +347,7 @@ def council_seat_turn(req: SeatTurnRequest, db: Session = Depends(get_db)):
         "- Reply with ONLY your spoken statement (no JSON, no labels, no quotes around it)."
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}]
     }
@@ -423,7 +423,7 @@ def shoggoth_propose(req: ShoggothChatRequest, _=Depends(require_founder)):
         f"\n\nCURRENT `{req.target_file}`:\n{current_content}"
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"},
