@@ -317,3 +317,51 @@ def council_seat_turn(req: SeatTurnRequest, db: Session = Depends(get_db)):
         return {"seat": req.seat, "message": text}
     except Exception as e:
         return {"error": str(e)}
+
+class SeatTurnRequest(BaseModel):
+    topic: str
+    seat: str
+    modern_lens: str = ""
+    history: list[dict] = []  # [{"seat": "...", "message": "..."}]
+
+@app.post("/council/seat")
+def council_seat_turn(req: SeatTurnRequest, db: Session = Depends(get_db)):
+    ensure_system_online(db)
+    api_key = os.getenv("MODEL_API_KEY")
+    if not api_key:
+        return {"error": "MODEL_API_KEY is not set in Render environment variables."}
+
+    lens_note = f"\nActive Modern Lens: {req.modern_lens}" if req.modern_lens else ""
+    recent = "\n".join([f"- {h.get('seat', '')}: {h.get('message', '')}" for h in req.history[-4:]])
+    history_block = f"\nRecent remarks at the table:\n{recent}\n" if recent else ""
+
+    prompt = (
+        f"You are speaking as '{req.seat}' at 'The Round Table', an intellectual council.\n"
+        f"{lens_note}\n"
+        f"Topic: {req.topic}\n"
+        f"{history_block}\n"
+        "Rules:\n"
+        "- Speak authentically in your voice and worldview.\n"
+        "- Directly challenge or build on recent remarks if present (anti-conformity).\n"
+        "- Keep it crisp and punchy: 1–3 sentences max.\n"
+        "- Reply with ONLY your spoken statement (no JSON, no labels, no quotes around it)."
+    )
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}]
+    }
+
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST"
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        return {"seat": req.seat, "message": text}
+    except Exception as e:
+        return {"error": str(e)}
