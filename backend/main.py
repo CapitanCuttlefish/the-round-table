@@ -246,4 +246,4 @@ def convene_council(req: CouncilRequest, db: Session = Depends(get_db)):
         "- Encourage genuine disagreement and anti-conformity—do not make everyone agree.\n"
         "- Keep each response concise (2–4 sentences).\n"
         "- Return ONLY valid JSON as an array of objects: "
-        '[{"seat": "Member Name", "message": "Their statement
+        '[{"seat": "Member Name", "message": "Their statement"}].'
