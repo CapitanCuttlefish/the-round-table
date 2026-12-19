@@ -423,7 +423,7 @@ def shoggoth_propose(req: ShoggothChatRequest, _=Depends(require_founder)):
         f"\n\nCURRENT `{req.target_file}`:\n{current_content}"
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"},
