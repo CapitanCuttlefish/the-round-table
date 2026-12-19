@@ -247,3 +247,24 @@ def convene_council(req: CouncilRequest, db: Session = Depends(get_db)):
         "- Keep each response concise (2–4 sentences).\n"
         "- Return ONLY valid JSON as an array of objects: "
         '[{"seat": "Member Name", "message": "Their statement"}].'
+        )
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key={api_key}"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json"}
+    }
+
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST"
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        text = data["candidates"][0]["content"]["parts"][0]["text"]
+        return {"topic": req.topic, "dialogue": json.loads(text)}
+    except Exception as e:
+        return {"error": str(e)}
