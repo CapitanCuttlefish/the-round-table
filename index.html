@@ -982,6 +982,109 @@
       }
     }
 
+    // --- SHOGGOTH INTERACTIVE AI ENGINEER ---
+    let pendingShoggothProposal = null;
+
+    function appendShoggothLog(role, text) {
+      const log = document.getElementById('shoggoth-chat-log');
+      const div = document.createElement('div');
+      div.className = role === 'user'
+        ? 'p-3 rounded-xl bg-mahoganyLight border border-white/10 text-xs text-parchment ml-6'
+        : 'p-3 rounded-xl bg-obsidian border border-brass/30 text-xs text-parchment/90 mr-6';
+      div.innerHTML = `<strong class="text-brass block mb-0.5">${role === 'user' ? 'Nathan' : 'Shoggoth'}</strong>${text}`;
+      log.appendChild(div);
+      log.scrollTop = log.scrollHeight;
+    }
+
+    async function shoggothPropose() {
+      if (!founderVerified) {
+        showToast('Connect your Founder Pass first.', 'error');
+        return;
+      }
+      const inputEl = document.getElementById('shoggoth-dev-input');
+      const message = inputEl.value.trim();
+      if (!message) return;
+
+      const btn = document.getElementById('shoggoth-propose-btn');
+      const status = document.getElementById('shoggoth-dev-status');
+      const box = document.getElementById('shoggoth-proposal-box');
+
+      appendShoggothLog('user', message);
+      inputEl.value = '';
+      btn.disabled = true;
+      btn.classList.add('opacity-60', 'cursor-not-allowed');
+      status.textContent = 'Reading index.html & drafting change...';
+      status.className = 'text-xs font-medium text-brass animate-pulse';
+      box.classList.add('hidden');
+
+      try {
+        const res = await fetch(`${API_BASE}/founder/shoggoth/propose`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Founder-Secret': founderSecret
+          },
+          body: JSON.stringify({ message, target_file: 'index.html' })
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+
+        pendingShoggothProposal = {
+          target_file: data.target_file || 'index.html',
+          new_content: data.updated_code,
+          commit_message: data.commit_message || 'Shoggoth update to index.html'
+        };
+
+        document.getElementById('shoggoth-proposal-reply').textContent = data.reply;
+        document.getElementById('shoggoth-commit-msg-preview').textContent = `Commit: "${pendingShoggothProposal.commit_message}"`;
+        box.classList.remove('hidden');
+        appendShoggothLog('ai', data.reply);
+        status.textContent = 'Ready for your approval.';
+        status.className = 'text-xs font-medium text-emerald';
+      } catch (err) {
+        status.textContent = 'Error: ' + err.message;
+        status.className = 'text-xs font-medium text-crimson';
+        showToast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.classList.remove('opacity-60', 'cursor-not-allowed');
+      }
+    }
+
+    async function shoggothCommit() {
+      if (!pendingShoggothProposal || !founderVerified) return;
+      const btn = document.getElementById('shoggoth-commit-btn');
+      const status = document.getElementById('shoggoth-dev-status');
+
+      btn.disabled = true;
+      btn.textContent = 'Committing...';
+      try {
+        const res = await fetch(`${API_BASE}/founder/shoggoth/commit`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Founder-Secret': founderSecret
+          },
+          body: JSON.stringify(pendingShoggothProposal)
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+
+        document.getElementById('shoggoth-proposal-box').classList.add('hidden');
+        pendingShoggothProposal = null;
+        status.textContent = 'Committed to GitHub! Deploying...';
+        status.className = 'text-xs font-medium text-emerald';
+        showToast('Committed to GitHub! Refresh in ~45s to see changes live.', 'success');
+      } catch (err) {
+        status.textContent = 'Commit failed: ' + err.message;
+        status.className = 'text-xs font-medium text-crimson';
+        showToast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Approve & Commit to GitHub';
+      }
+    }
+    
     function refreshAll() {
       loadMembers();
       loadRules();
