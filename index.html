@@ -313,6 +313,48 @@
               </button>
             </div>
           </div>
+
+          <!-- SHOGGOTH INTERACTIVE AI ENGINEER CONSOLE -->
+          <div class="card-surface rounded-2xl p-6 border border-brass/35 brass-glow space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h4 class="font-serif text-base font-semibold text-parchment">Shoggoth Direct — AI Code Console</h4>
+                <p class="text-xs text-ash mt-0.5">Tell Shoggoth what to change in <code class="text-brass">index.html</code>. Review its proposal, then commit straight to GitHub.</p>
+              </div>
+              <span id="shoggoth-dev-status" class="text-xs font-medium text-brass"></span>
+            </div>
+
+            <div id="shoggoth-chat-log" class="space-y-2.5 max-h-60 overflow-y-auto pr-1"></div>
+
+            <div class="flex flex-col sm:flex-row gap-3">
+              <textarea id="shoggoth-dev-input" rows="2" placeholder="e.g., Add a subtle brass glow to the active Council Member card..."
+                class="flex-1 px-4 py-2.5 rounded-xl bg-obsidian border border-white/15 focus:border-brass focus:outline-none text-sm text-parchment placeholder:text-ash/50 resize-y"></textarea>
+              <button id="shoggoth-propose-btn" onclick="shoggothPropose()"
+                class="px-5 py-2.5 rounded-xl bg-brass hover:bg-brass/90 text-obsidian font-semibold text-sm transition shrink-0">
+                Propose Change
+              </button>
+            </div>
+
+            <!-- Proposed Change Preview & Commit Bar -->
+            <div id="shoggoth-proposal-box" class="hidden p-4 rounded-xl bg-obsidian border border-emerald/40 space-y-3 fade-in">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-emerald">Proposed Update Ready</span>
+                <span id="shoggoth-commit-msg-preview" class="text-[11px] font-mono text-ash"></span>
+              </div>
+              <p id="shoggoth-proposal-reply" class="text-xs text-parchment/90 leading-relaxed"></p>
+              <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button onclick="document.getElementById('shoggoth-proposal-box').classList.add('hidden')"
+                  class="px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-ash transition">
+                  Discard
+                </button>
+                <button id="shoggoth-commit-btn" onclick="shoggothCommit()"
+                  class="px-4 py-2 rounded-lg bg-emerald/20 hover:bg-emerald/30 border border-emerald/60 text-xs font-semibold text-emerald transition">
+                  Approve &amp; Commit to GitHub
+                </button>
+              </div>
+            </div>
+          </div>
+          
         </div>
       </section>
 
