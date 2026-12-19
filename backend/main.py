@@ -423,7 +423,7 @@ def shoggoth_propose(req: ShoggothChatRequest, _=Depends(require_founder)):
         f"\n\nCURRENT `{req.target_file}`:\n{current_content}"
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"},
@@ -444,9 +444,11 @@ def shoggoth_propose(req: ShoggothChatRequest, _=Depends(require_founder)):
             "updated_code": result.get("updated_code", ""),
             "target_file": req.target_file,
         }
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        return {"error": f"AI generation error ({e.code}): {err_body}"}
     except Exception as e:
         return {"error": f"AI generation error: {e}"}
-
 @app.post("/founder/shoggoth/commit")
 def shoggoth_commit(req: ShoggothCommitRequest, _=Depends(require_founder)):
     if req.target_file not in GITHUB_ALLOWED_FILES:
