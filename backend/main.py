@@ -1,11 +1,14 @@
 import os
+import re
 import json
+import base64
 import secrets
 import urllib.request
+import urllib.error
 from datetime import datetime, timedelta
 from typing import Optional
 
-from fastapi import FastAPI, Depends, HTTPException, Header
+from fastapi import FastAPI, Depends, HTTPException, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import create_engine, Column, Integer, String, Boolean, Text, DateTime
@@ -111,8 +114,8 @@ def seed_db():
 
 seed_db()
 
-# --- 4. APP & HELPERS ---
-app = FastAPI(title="The Round Table API", version="0.5.0")
+# --- 4. APP, RATE-LIMIT GATEKEEPER & MULTI-MODEL ROUTER ---
+app = FastAPI(title="The Round Table API", version="0.6.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -137,10 +140,174 @@ def ensure_system_online(db: Session):
     if state and state.kill_switch_active:
         raise HTTPException(status_code=503, detail="The Round Table is currently paused by the Founder.")
 
+# Non-founder free-pass daily gatekeeper (Founder bypasses automatically)
+FREE_DAILY_LIMIT = int(os.getenv("FREE_DAILY_LIMIT", "5"))
+_daily_usage: dict[tuple[str, str], int] = {}
+
+def get_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+def check_user_limit(request: Request, x_founder_secret: Optional[str] = None):
+    if x_founder_secret and x_founder_secret == FOUNDER_SECRET:
+        return True
+
+    today = datetime.utcnow().strftime("%Y-%m-%d")
+    # Prune previous days so memory stays tiny
+    stale_keys = [k for k in _daily_usage if k[1] != today]
+    for k in stale_keys:
+        _daily_usage.pop(k, None)
+
+    key = (get_client_ip(request), today)
+    used = _daily_usage.get(key, 0)
+    if used >= FREE_DAILY_LIMIT:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Free pass limit reached ({FREE_DAILY_LIMIT} deliberations/day). Try again tomorrow or connect a Founder Pass."
+        )
+    _daily_usage[key] = used + 1
+    return True
+
+# Free multi-provider chain: Groq (fastest) -> Gemini -> OpenRouter (:free)
+PROVIDER_CHAIN = [
+    ("groq", "openai/gpt-oss-20b"),
+    ("groq", "openai/gpt-oss-120b"),
+    ("groq", "qwen/qwen3.8-27b"),
+    ("gemini", "gemini-3.5-flash-lite"),
+    ("gemini", "gemini-3.5-flash"),
+    ("openrouter", "openrouter/free"),
+]
+
+def _strip_code_fences(text: str) -> str:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return cleaned.strip()
+
+def _call_single_provider(
+    provider: str,
+    model: str,
+    prompt: str,
+    json_mode: bool = False,
+    max_tokens: int = 1800,
+    timeout: int = 60,
+) -> str:
+    if provider == "groq":
+        key = os.getenv("GROQ_API_KEY", "").strip()
+        if not key:
+            raise RuntimeError("GROQ_API_KEY not set")
+        url = "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)"
+        body = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.9,
+            "max_tokens": max_tokens,
+        }
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        headers = {
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "User-Agent": "TheRoundTable/0.6",
+        }
+        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data["choices"][0]["message"]["content"].strip()
+
+    if provider == "openrouter":
+        key = os.getenv("OPENROUTER_API_KEY", "").strip()
+        if not key:
+            raise RuntimeError("OPENROUTER_API_KEY not set")
+        url = "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)"
+        body = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.9,
+            "max_tokens": max_tokens,
+        }
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        headers = {
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "[https://capitancuttlefish.github.io/the-round-table/](https://capitancuttlefish.github.io/the-round-table/)",
+            "X-Title": "The Round Table",
+        }
+        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data["choices"][0]["message"]["content"].strip()
+
+    if provider == "gemini":
+        key = os.getenv("MODEL_API_KEY", "").strip()
+        if not key:
+            raise RuntimeError("MODEL_API_KEY not set")
+        url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model}:generateContent?key={key}"
+        gen_cfg: dict = {
+            "temperature": 0.9,
+            "maxOutputTokens": max_tokens,
+            "thinkingConfig": {"thinkingBudget": 0},
+        }
+        if json_mode:
+            gen_cfg["responseMimeType"] = "application/json"
+        body = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": gen_cfg,
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+
+    raise ValueError(f"Unknown provider: {provider}")
+
+def call_ai_router(
+    prompt: str,
+    json_mode: bool = False,
+    max_tokens: int = 1800,
+    timeout: int = 60,
+    chain: Optional[list[tuple[str, str]]] = None,
+) -> tuple[str, str]:
+    active_chain = chain or PROVIDER_CHAIN
+    errors = []
+    for provider, model in active_chain:
+        try:
+            text = _call_single_provider(
+                provider=provider,
+                model=model,
+                prompt=prompt,
+                json_mode=json_mode,
+                max_tokens=max_tokens,
+                timeout=timeout,
+            )
+            return text, f"{provider}:{model}"
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="replace")[:200]
+            errors.append(f"{provider}:{model} -> HTTP {e.code} ({err_body})")
+        except Exception as e:
+            errors.append(f"{provider}:{model} -> {e}")
+    raise RuntimeError("All configured AI providers failed: " + " | ".join(errors))
+
 # --- 5. PUBLIC ROUTES (Stopped automatically when Off Switch is ON) ---
 @app.get("/")
 def health():
-    return {"app": "The Round Table", "status": "online"}
+    configured = [
+        name for name, env in [
+            ("groq", "GROQ_API_KEY"),
+            ("gemini", "MODEL_API_KEY"),
+            ("openrouter", "OPENROUTER_API_KEY"),
+        ] if os.getenv(env, "").strip()
+    ]
+    return {"app": "The Round Table", "status": "online", "providers_configured": configured}
 
 @app.get("/members")
 def list_members(db: Session = Depends(get_db)):
@@ -224,15 +391,21 @@ class CouncilRequest(BaseModel):
     members: list[str] = [
         "John Steinbeck", "J.R.R. Tolkien", "Malcolm X", "Maya Angelou",
         "James Baldwin", "Don DeLillo", "George Orwell", "Erich Maria Remarque",
-        "J.D. Salinger", "H.P. Lovecraft", "Shoggoth", "Nathan (Founder)"
+        "J.D. Salinger", "H.P. Lovecraft", "Shoggoth", "Nathan, the Author"
     ]
 
 @app.post("/council/round")
-def convene_council(req: CouncilRequest, db: Session = Depends(get_db)):
+def convene_council(
+    req: CouncilRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    x_founder_secret: Optional[str] = Header(default=None),
+):
     ensure_system_online(db)
-    api_key = os.getenv("MODEL_API_KEY")
-    if not api_key:
-        return {"error": "MODEL_API_KEY is not set in Render environment variables."}
+    check_user_limit(request, x_founder_secret)
+
+    if not any(os.getenv(k, "").strip() for k in ("GROQ_API_KEY", "MODEL_API_KEY", "OPENROUTER_API_KEY")):
+        return {"error": "No AI API keys configured. Set GROQ_API_KEY, MODEL_API_KEY, or OPENROUTER_API_KEY in Render."}
 
     lens_note = f"\nActive Modern Lens: {req.modern_lens}" if req.modern_lens else ""
     roster = ", ".join(req.members)
@@ -243,29 +416,31 @@ def convene_council(req: CouncilRequest, db: Session = Depends(get_db)):
         f"Topic for deliberation: {req.topic}\n\n"
         "Rules:\n"
         "- Each member speaks in their authentic voice and perspective.\n"
+        "- Vary the speaking order naturally based on who would jump in first on this topic.\n"
         "- Encourage genuine disagreement and anti-conformity—do not make everyone agree.\n"
         "- Keep each response concise (2–4 sentences).\n"
-        "- Return ONLY valid JSON as an array of objects: "
-        '[{"seat": "Member Name", "message": "Their statement"}].'
+        "- Return ONLY valid JSON as an object with a 'dialogue' array in this exact format:\n"
+        '{"dialogue": [{"seat": "Member Name", "message": "Their statement"}]}'
+    )
+
+    try:
+        raw_text, model_used = call_ai_router(
+            prompt=prompt,
+            json_mode=True,
+            max_tokens=2200,
+            timeout=90,
         )
-
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={api_key}"
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json"}
-    }
-
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST"
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=120) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        text = data["candidates"][0]["content"]["parts"][0]["text"]
-        return {"topic": req.topic, "dialogue": json.loads(text)}
+        parsed = json.loads(_strip_code_fences(raw_text))
+        if isinstance(parsed, list):
+            dialogue = parsed
+        elif isinstance(parsed, dict):
+            dialogue = parsed.get("dialogue")
+            if dialogue is None:
+                # Fallback if model used a slightly different top-level key
+                dialogue = next((v for v in parsed.values() if isinstance(v, list)), [])
+        else:
+            dialogue = []
+        return {"topic": req.topic, "dialogue": dialogue, "model_used": model_used}
     except Exception as e:
         return {"error": str(e)}
 
@@ -276,11 +451,19 @@ class SeatTurnRequest(BaseModel):
     history: list[dict] = []  # [{"seat": "...", "message": "..."}]
 
 @app.post("/council/seat")
-def council_seat_turn(req: SeatTurnRequest, db: Session = Depends(get_db)):
+def council_seat_turn(
+    req: SeatTurnRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    x_founder_secret: Optional[str] = Header(default=None),
+):
     ensure_system_online(db)
-    api_key = os.getenv("MODEL_API_KEY")
-    if not api_key:
-        return {"error": "MODEL_API_KEY is not set in Render environment variables."}
+    # Only enforce per-turn check if no history yet (start of a manual round)
+    if not req.history:
+        check_user_limit(request, x_founder_secret)
+
+    if not any(os.getenv(k, "").strip() for k in ("GROQ_API_KEY", "MODEL_API_KEY", "OPENROUTER_API_KEY")):
+        return {"error": "No AI API keys configured. Set GROQ_API_KEY, MODEL_API_KEY, or OPENROUTER_API_KEY in Render."}
 
     lens_note = f"\nActive Modern Lens: {req.modern_lens}" if req.modern_lens else ""
     recent = "\n".join([f"- {h.get('seat', '')}: {h.get('message', '')}" for h in req.history[-4:]])
@@ -298,90 +481,18 @@ def council_seat_turn(req: SeatTurnRequest, db: Session = Depends(get_db)):
         "- Reply with ONLY your spoken statement (no JSON, no labels, no quotes around it)."
     )
 
-    # Uses faster model so each seat pops in within ~2–4 seconds
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key={api_key}"
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "maxOutputTokens": 250,
-            "temperature": 0.9,
-            "thinkingConfig": {
-                "thinkingBudget": 0
-            }
-        }
-    }
-
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST"
-    )
     try:
-        with urllib.request.urlopen(request, timeout=120) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-        return {"seat": req.seat, "message": text}
+        text, model_used = call_ai_router(
+            prompt=prompt,
+            json_mode=False,
+            max_tokens=250,
+            timeout=45,
+        )
+        return {"seat": req.seat, "message": text.strip(), "model_used": model_used}
     except Exception as e:
         return {"error": str(e)}
 
-class SeatTurnRequest(BaseModel):
-    topic: str
-    seat: str
-    modern_lens: str = ""
-    history: list[dict] = []  # [{"seat": "...", "message": "..."}]
-
-@app.post("/council/seat")
-def council_seat_turn(req: SeatTurnRequest, db: Session = Depends(get_db)):
-    ensure_system_online(db)
-    api_key = os.getenv("MODEL_API_KEY")
-    if not api_key:
-        return {"error": "MODEL_API_KEY is not set in Render environment variables."}
-
-    lens_note = f"\nActive Modern Lens: {req.modern_lens}" if req.modern_lens else ""
-    recent = "\n".join([f"- {h.get('seat', '')}: {h.get('message', '')}" for h in req.history[-4:]])
-    history_block = f"\nRecent remarks at the table:\n{recent}\n" if recent else ""
-
-    prompt = (
-        f"You are speaking as '{req.seat}' at 'The Round Table', an intellectual council.\n"
-        f"{lens_note}\n"
-        f"Topic: {req.topic}\n"
-        f"{history_block}\n"
-        "Rules:\n"
-        "- Speak authentically in your voice and worldview.\n"
-        "- Directly challenge or build on recent remarks if present (anti-conformity).\n"
-        "- Keep it crisp and punchy: 1–3 sentences max.\n"
-        "- Reply with ONLY your spoken statement (no JSON, no labels, no quotes around it)."
-    )
-
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key={api_key}"
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "maxOutputTokens": 250,
-            "temperature": 0.9,
-            "thinkingConfig": {
-                "thinkingBudget": 0
-            }
-        }
-    }
-
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST"
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=120) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-        return {"seat": req.seat, "message": text}
-    except Exception as e:
-        return {"error": str(e)}
-
-import base64
-
+# --- 9. SHOGGOTH INTERACTIVE AI ENGINEER (GITHUB DIRECT) ---
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
 GITHUB_REPO = os.getenv("GITHUB_REPO", "capitancuttlefish/the-round-table")
 GITHUB_ALLOWED_FILES = {"index.html"}  # Keeps backend/Zone A walled off from Shoggoth
@@ -410,12 +521,9 @@ def shoggoth_propose(req: ShoggothChatRequest, _=Depends(require_founder)):
         raise HTTPException(403, f"Shoggoth is only permitted to modify: {sorted(GITHUB_ALLOWED_FILES)}")
     if not GITHUB_TOKEN:
         return {"error": "GITHUB_TOKEN is not set in Render environment variables."}
-    api_key = os.getenv("MODEL_API_KEY")
-    if not api_key:
-        return {"error": "MODEL_API_KEY is not set in Render environment variables."}
 
     # 1. Fetch current file from GitHub
-    gh_url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{req.target_file}"
+    gh_url = f"[https://api.github.com/repos/](https://api.github.com/repos/){GITHUB_REPO}/contents/{req.target_file}"
     try:
         gh_req = urllib.request.Request(gh_url, headers=github_headers(), method="GET")
         with urllib.request.urlopen(gh_req, timeout=120) as resp:
@@ -424,7 +532,7 @@ def shoggoth_propose(req: ShoggothChatRequest, _=Depends(require_founder)):
     except Exception as e:
         return {"error": f"Failed to read {req.target_file} from GitHub: {e}"}
 
-    # 2. Ask Gemini to act as Shoggoth the developer
+    # 2. Use large-context models first for full-file HTML rewrites (Groq free tier has an 8K TPM cap)
     prompt = (
         "You are Shoggoth, the interactive AI engineer for 'The Round Table'.\n"
         f"The Founder wants to update `{req.target_file}`.\n\n"
@@ -437,32 +545,30 @@ def shoggoth_propose(req: ShoggothChatRequest, _=Depends(require_founder)):
         f"\n\nCURRENT `{req.target_file}`:\n{current_content}"
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key={api_key}"
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json"},
-    }
+    shoggoth_chain = [
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("gemini", "gemini-3.5-flash"),
+        ("openrouter", "openrouter/free"),
+    ]
     try:
-        ai_req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
+        raw_text, model_used = call_ai_router(
+            prompt=prompt,
+            json_mode=True,
+            max_tokens=16384,
+            timeout=120,
+            chain=shoggoth_chain,
         )
-        with urllib.request.urlopen(ai_req, timeout=120) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        result = json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
+        result = json.loads(_strip_code_fences(raw_text))
         return {
-            "reply": result.get("reply", "Proposed change ready."),
+            "reply": result.get("reply", f"Proposed change ready (via {model_used})."),
             "commit_message": result.get("commit_message", f"Shoggoth update to {req.target_file}"),
             "updated_code": result.get("updated_code", ""),
             "target_file": req.target_file,
+            "model_used": model_used,
         }
-    except urllib.error.HTTPError as e:
-        err_body = e.read().decode("utf-8", errors="replace")
-        return {"error": f"AI generation error ({e.code}): {err_body}"}
     except Exception as e:
         return {"error": f"AI generation error: {e}"}
+
 @app.post("/founder/shoggoth/commit")
 def shoggoth_commit(req: ShoggothCommitRequest, _=Depends(require_founder)):
     if req.target_file not in GITHUB_ALLOWED_FILES:
@@ -470,7 +576,7 @@ def shoggoth_commit(req: ShoggothCommitRequest, _=Depends(require_founder)):
     if not GITHUB_TOKEN:
         return {"error": "GITHUB_TOKEN is not set in Render environment variables."}
 
-    gh_url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{req.target_file}"
+    gh_url = f"[https://api.github.com/repos/](https://api.github.com/repos/){GITHUB_REPO}/contents/{req.target_file}"
     try:
         # 1. Get latest SHA (required by GitHub to update an existing file)
         get_req = urllib.request.Request(gh_url, headers=github_headers(), method="GET")
