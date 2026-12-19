@@ -194,8 +194,8 @@
         <div id="council-chamber" class="card-surface rounded-2xl p-6 border border-brass/30 brass-glow space-y-4">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <h3 class="font-serif text-lg font-semibold text-parchment">Convene the Council</h3>
-              <p class="text-xs text-ash mt-0.5">Enter a topic or question below for live deliberation across all 12 seated minds.</p>
+              <h3 class="font-serif text-lg font-semibold text-parchment">Convene the Council (Live)</h3>
+              <p class="text-xs text-ash mt-0.5">Type or speak a topic. Each of the 12 minds responds live, one by one.</p>
             </div>
             <span id="council-status" class="text-xs font-medium text-brass"></span>
           </div>
@@ -204,16 +204,30 @@
             class="w-full px-4 py-3 rounded-xl bg-obsidian border border-white/15 focus:border-brass focus:outline-none text-sm text-parchment placeholder:text-ash/50 resize-y"></textarea>
 
           <div class="flex flex-wrap items-center justify-between gap-3">
-            <button id="convene-btn" onclick="conveneCouncil()"
-              class="px-6 py-2.5 rounded-xl bg-brass hover:bg-brass/90 text-obsidian font-semibold text-sm transition flex items-center gap-2">
-              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-              </svg>
-              Convene Council
-            </button>
-            <button onclick="document.getElementById('council-output').innerHTML=''; document.getElementById('council-status').textContent='';" class="text-xs text-ash hover:text-parchment underline">
-              Clear Transcript
-            </button>
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="convene-btn" onclick="conveneCouncil()"
+                class="px-5 py-2.5 rounded-xl bg-brass hover:bg-brass/90 text-obsidian font-semibold text-sm transition flex items-center gap-2">
+                <span>Convene Council</span>
+              </button>
+              <button id="mic-btn" onclick="toggleVoiceInput()"
+                class="px-4 py-2.5 rounded-xl bg-mahogany hover:bg-mahoganyLight border border-brass/40 text-sm font-medium text-parchment transition flex items-center gap-2">
+                <span id="mic-icon">🎙</span>
+                <span id="mic-label">Speak</span>
+              </button>
+              <button id="stop-btn" onclick="stopCouncil()" class="hidden px-4 py-2.5 rounded-xl bg-crimson/20 hover:bg-crimson/30 border border-crimson/50 text-xs font-medium text-crimson transition">
+                Stop
+              </button>
+            </div>
+
+            <div class="flex items-center gap-4">
+              <label class="flex items-center gap-2 text-xs text-parchment/90 cursor-pointer select-none">
+                <input id="auto-speak-toggle" type="checkbox" checked class="rounded bg-obsidian border-white/20 text-brass focus:ring-brass" />
+                <span>🔊 Read Aloud</span>
+              </label>
+              <button onclick="stopCouncil(); document.getElementById('council-output').innerHTML=''; document.getElementById('council-status').textContent='';" class="text-xs text-ash hover:text-parchment underline">
+                Clear
+              </button>
+            </div>
           </div>
 
           <div id="council-output" class="space-y-3 pt-2"></div>
@@ -503,64 +517,140 @@
       document.getElementById('btn-step-3-title').textContent = turnOff ? 'Execute Shutdown' : 'Bring Back Online';
     }
 
-    // --- LIVE COUNCIL DELIBERATION ---
+    // --- LIVE ONE-BY-ONE COUNCIL + VOICE (STT & TTS) ---
+    const COUNCIL_SEATS = [
+      "John Steinbeck", "J.R.R. Tolkien", "Malcolm X", "Maya Angelou",
+      "James Baldwin", "Don DeLillo", "George Orwell", "Erich Maria Remarque",
+      "J.D. Salinger", "H.P. Lovecraft", "Shoggoth", "Nathan, the Author"
+    ];
+    let stopRequested = false;
+    let recognition = null;
+    let isListening = false;
+
+    function speakText(text) {
+      return new Promise(resolve => {
+        if (!('speechSynthesis' in window) || !document.getElementById('auto-speak-toggle').checked) {
+          resolve();
+          return;
+        }
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.rate = 1.0;
+        utter.onend = () => resolve();
+        utter.onerror = () => resolve();
+        window.speechSynthesis.speak(utter);
+      });
+    }
+
+    function stopCouncil() {
+      stopRequested = true;
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      if (recognition && isListening) recognition.stop();
+      document.getElementById('stop-btn').classList.add('hidden');
+      const btn = document.getElementById('convene-btn');
+      btn.disabled = false;
+      btn.classList.remove('opacity-60', 'cursor-not-allowed');
+      document.getElementById('council-status').textContent = 'Stopped.';
+    }
+
+    function toggleVoiceInput() {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        showToast('Speech-to-text is best supported in Chrome or Edge.', 'error');
+        return;
+      }
+      if (!recognition) {
+        recognition = new SpeechRec();
+        recognition.lang = 'en-US';
+        recognition.interimResults = false;
+        recognition.onresult = (event) => {
+          const transcript = event.results[0][0].transcript;
+          const box = document.getElementById('council-topic');
+          box.value = (box.value ? box.value + ' ' : '') + transcript;
+        };
+        recognition.onend = () => {
+          isListening = false;
+          document.getElementById('mic-label').textContent = 'Speak';
+          document.getElementById('mic-btn').classList.remove('border-crimson', 'text-crimson');
+        };
+      }
+      if (isListening) {
+        recognition.stop();
+      } else {
+        isListening = true;
+        document.getElementById('mic-label').textContent = 'Listening...';
+        document.getElementById('mic-btn').classList.add('border-crimson', 'text-crimson');
+        recognition.start();
+      }
+    }
+
     async function conveneCouncil() {
       const topic = document.getElementById('council-topic').value.trim();
       const status = document.getElementById('council-status');
       const output = document.getElementById('council-output');
       const btn = document.getElementById('convene-btn');
+      const stopBtn = document.getElementById('stop-btn');
 
       if (!topic) {
-        status.textContent = 'Please enter a topic first.';
+        status.textContent = 'Please enter or speak a topic first.';
         status.className = 'text-xs font-medium text-crimson';
         return;
       }
 
+      stopRequested = false;
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
       btn.disabled = true;
       btn.classList.add('opacity-60', 'cursor-not-allowed');
-      status.textContent = 'Convening the 12 seats...';
-      status.className = 'text-xs font-medium text-brass animate-pulse';
+      stopBtn.classList.remove('hidden');
       output.innerHTML = '';
 
-      try {
-        const res = await fetch(`${API_BASE}/council/round`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ topic })
-        });
-        if (res.status === 503) {
-          throw new Error('The Round Table is currently paused by the Founder (HTTP 503).');
-        }
-        const data = await res.json();
+      const history = [];
+      for (let i = 0; i < COUNCIL_SEATS.length; i++) {
+        if (stopRequested) break;
+        const seat = COUNCIL_SEATS[i];
+        status.textContent = `${seat} is speaking (${i + 1}/${COUNCIL_SEATS.length})...`;
+        status.className = 'text-xs font-medium text-brass animate-pulse';
 
-        if (data.error) {
-          status.textContent = 'Error: ' + data.error;
-          status.className = 'text-xs font-medium text-crimson';
-          showToast(data.error, 'error');
-        } else if (Array.isArray(data.dialogue)) {
-          status.textContent = 'Deliberation complete.';
-          status.className = 'text-xs font-medium text-emerald';
-          output.innerHTML = data.dialogue.map(entry => `
-            <div class="p-4 rounded-xl bg-obsidian border border-white/10 border-l-4 border-l-brass fade-in">
-              <div class="flex items-center justify-between gap-2 mb-1.5">
-                <strong class="font-serif text-sm text-brass">${entry.seat}</strong>
-              </div>
-              <p class="text-sm text-parchment/90 leading-relaxed">${entry.message}</p>
+        try {
+          const res = await fetch(`${API_BASE}/council/seat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ topic, seat, history })
+          });
+          if (res.status === 503) throw new Error('The Round Table is paused by the Founder (HTTP 503).');
+          const data = await res.json();
+          if (data.error) throw new Error(data.error);
+
+          history.push({ seat: data.seat, message: data.message });
+          const card = document.createElement('div');
+          card.className = 'p-4 rounded-xl bg-obsidian border border-white/10 border-l-4 border-l-brass fade-in';
+          card.innerHTML = `
+            <div class="flex items-center justify-between gap-2 mb-1.5">
+              <strong class="font-serif text-sm text-brass">${data.seat}</strong>
+              <button onclick="speakText(${JSON.stringify(data.seat + ': ' + data.message)})" class="text-[11px] text-ash hover:text-brass">🔊 Replay</button>
             </div>
-          `).join('');
-          showToast('Council deliberation complete!', 'success');
-        } else {
-          status.textContent = 'Unexpected response from server.';
+            <p class="text-sm text-parchment/90 leading-relaxed">${data.message}</p>
+          `;
+          output.appendChild(card);
+          card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+          if (!stopRequested && document.getElementById('auto-speak-toggle').checked) {
+            await speakText(`${data.seat} says: ${data.message}`);
+          }
+        } catch (err) {
+          status.textContent = 'Error: ' + err.message;
           status.className = 'text-xs font-medium text-crimson';
+          showToast(err.message, 'error');
+          break;
         }
-      } catch (err) {
-        status.textContent = 'Connection error: ' + err.message;
-        status.className = 'text-xs font-medium text-crimson';
-        showToast(err.message, 'error');
-      } finally {
-        btn.disabled = false;
-        btn.classList.remove('opacity-60', 'cursor-not-allowed');
       }
+
+      if (!stopRequested) {
+        status.textContent = 'Deliberation complete.';
+        status.className = 'text-xs font-medium text-emerald';
+      }
+      stopBtn.classList.add('hidden');
+      btn.disabled = false;
+      btn.classList.remove('opacity-60', 'cursor-not-allowed');
     }
 
     // --- TAB 1: COUNCIL CHAMBER ROSTER ---
@@ -874,46 +964,3 @@
   </script>
 </body>
 </html>
-
-<!-- LIVE COUNCIL DELIBERATION CHAMBER -->
-        <div id="council-chamber" class="card-surface rounded-2xl p-6 border border-brass/30 brass-glow space-y-4">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <h3 class="font-serif text-lg font-semibold text-parchment">Convene the Council (Live)</h3>
-              <p class="text-xs text-ash mt-0.5">Type or speak a topic. Each of the 12 minds responds live, one by one.</p>
-            </div>
-            <span id="council-status" class="text-xs font-medium text-brass"></span>
-          </div>
-
-          <textarea id="council-topic" rows="3" placeholder="e.g., What does freedom mean in an age of constant surveillance?"
-            class="w-full px-4 py-3 rounded-xl bg-obsidian border border-white/15 focus:border-brass focus:outline-none text-sm text-parchment placeholder:text-ash/50 resize-y"></textarea>
-
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div class="flex flex-wrap items-center gap-2">
-              <button id="convene-btn" onclick="conveneCouncil()"
-                class="px-5 py-2.5 rounded-xl bg-brass hover:bg-brass/90 text-obsidian font-semibold text-sm transition flex items-center gap-2">
-                <span>Convene Council</span>
-              </button>
-              <button id="mic-btn" onclick="toggleVoiceInput()"
-                class="px-4 py-2.5 rounded-xl bg-mahogany hover:bg-mahoganyLight border border-brass/40 text-sm font-medium text-parchment transition flex items-center gap-2">
-                <span id="mic-icon">🎙</span>
-                <span id="mic-label">Speak</span>
-              </button>
-              <button id="stop-btn" onclick="stopCouncil()" class="hidden px-4 py-2.5 rounded-xl bg-crimson/20 hover:bg-crimson/30 border border-crimson/50 text-xs font-medium text-crimson transition">
-                Stop
-              </button>
-            </div>
-
-            <div class="flex items-center gap-4">
-              <label class="flex items-center gap-2 text-xs text-parchment/90 cursor-pointer select-none">
-                <input id="auto-speak-toggle" type="checkbox" checked class="rounded bg-obsidian border-white/20 text-brass focus:ring-brass" />
-                <span>🔊 Read Aloud</span>
-              </label>
-              <button onclick="stopCouncil(); document.getElementById('council-output').innerHTML=''; document.getElementById('council-status').textContent='';" class="text-xs text-ash hover:text-parchment underline">
-                Clear
-              </button>
-            </div>
-          </div>
-
-          <div id="council-output" class="space-y-3 pt-2"></div>
-        </div>
