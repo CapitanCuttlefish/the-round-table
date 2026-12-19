@@ -874,3 +874,46 @@
   </script>
 </body>
 </html>
+
+<!-- LIVE COUNCIL DELIBERATION CHAMBER -->
+        <div id="council-chamber" class="card-surface rounded-2xl p-6 border border-brass/30 brass-glow space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 class="font-serif text-lg font-semibold text-parchment">Convene the Council (Live)</h3>
+              <p class="text-xs text-ash mt-0.5">Type or speak a topic. Each of the 12 minds responds live, one by one.</p>
+            </div>
+            <span id="council-status" class="text-xs font-medium text-brass"></span>
+          </div>
+
+          <textarea id="council-topic" rows="3" placeholder="e.g., What does freedom mean in an age of constant surveillance?"
+            class="w-full px-4 py-3 rounded-xl bg-obsidian border border-white/15 focus:border-brass focus:outline-none text-sm text-parchment placeholder:text-ash/50 resize-y"></textarea>
+
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="convene-btn" onclick="conveneCouncil()"
+                class="px-5 py-2.5 rounded-xl bg-brass hover:bg-brass/90 text-obsidian font-semibold text-sm transition flex items-center gap-2">
+                <span>Convene Council</span>
+              </button>
+              <button id="mic-btn" onclick="toggleVoiceInput()"
+                class="px-4 py-2.5 rounded-xl bg-mahogany hover:bg-mahoganyLight border border-brass/40 text-sm font-medium text-parchment transition flex items-center gap-2">
+                <span id="mic-icon">🎙</span>
+                <span id="mic-label">Speak</span>
+              </button>
+              <button id="stop-btn" onclick="stopCouncil()" class="hidden px-4 py-2.5 rounded-xl bg-crimson/20 hover:bg-crimson/30 border border-crimson/50 text-xs font-medium text-crimson transition">
+                Stop
+              </button>
+            </div>
+
+            <div class="flex items-center gap-4">
+              <label class="flex items-center gap-2 text-xs text-parchment/90 cursor-pointer select-none">
+                <input id="auto-speak-toggle" type="checkbox" checked class="rounded bg-obsidian border-white/20 text-brass focus:ring-brass" />
+                <span>🔊 Read Aloud</span>
+              </label>
+              <button onclick="stopCouncil(); document.getElementById('council-output').innerHTML=''; document.getElementById('council-status').textContent='';" class="text-xs text-ash hover:text-parchment underline">
+                Clear
+              </button>
+            </div>
+          </div>
+
+          <div id="council-output" class="space-y-3 pt-2"></div>
+        </div>
