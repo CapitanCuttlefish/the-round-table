@@ -262,7 +262,7 @@ def convene_council(req: CouncilRequest, db: Session = Depends(get_db)):
         method="POST"
     )
     try:
-        with urllib.request.urlopen(request, timeout=60) as resp:
+        with urllib.request.urlopen(request, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         text = data["candidates"][0]["content"]["parts"][0]["text"]
         return {"topic": req.topic, "dialogue": json.loads(text)}
@@ -311,7 +311,7 @@ def council_seat_turn(req: SeatTurnRequest, db: Session = Depends(get_db)):
         method="POST"
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as resp:
+        with urllib.request.urlopen(request, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
         return {"seat": req.seat, "message": text}
@@ -359,7 +359,7 @@ def council_seat_turn(req: SeatTurnRequest, db: Session = Depends(get_db)):
         method="POST"
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as resp:
+        with urllib.request.urlopen(request, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
         return {"seat": req.seat, "message": text}
@@ -404,7 +404,7 @@ def shoggoth_propose(req: ShoggothChatRequest, _=Depends(require_founder)):
     gh_url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{req.target_file}"
     try:
         gh_req = urllib.request.Request(gh_url, headers=github_headers(), method="GET")
-        with urllib.request.urlopen(gh_req, timeout=20) as resp:
+        with urllib.request.urlopen(gh_req, timeout=120) as resp:
             gh_data = json.loads(resp.read().decode("utf-8"))
         current_content = base64.b64decode(gh_data["content"]).decode("utf-8")
     except Exception as e:
@@ -435,7 +435,7 @@ def shoggoth_propose(req: ShoggothChatRequest, _=Depends(require_founder)):
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(ai_req, timeout=90) as resp:
+        with urllib.request.urlopen(ai_req, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         result = json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
         return {
@@ -460,7 +460,7 @@ def shoggoth_commit(req: ShoggothCommitRequest, _=Depends(require_founder)):
     try:
         # 1. Get latest SHA (required by GitHub to update an existing file)
         get_req = urllib.request.Request(gh_url, headers=github_headers(), method="GET")
-        with urllib.request.urlopen(get_req, timeout=20) as resp:
+        with urllib.request.urlopen(get_req, timeout=120) as resp:
             sha = json.loads(resp.read().decode("utf-8"))["sha"]
 
         # 2. Commit updated file
@@ -476,7 +476,7 @@ def shoggoth_commit(req: ShoggothCommitRequest, _=Depends(require_founder)):
             headers=github_headers(),
             method="PUT",
         )
-        with urllib.request.urlopen(put_req, timeout=20) as resp:
+        with urllib.request.urlopen(put_req, timeout=120) as resp:
             res_data = json.loads(resp.read().decode("utf-8"))
         return {"committed": True, "commit_url": res_data["commit"]["html_url"], "message": req.commit_message}
     except Exception as e:
