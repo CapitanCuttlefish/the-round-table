@@ -365,3 +365,117 @@ def council_seat_turn(req: SeatTurnRequest, db: Session = Depends(get_db)):
         return {"seat": req.seat, "message": text}
     except Exception as e:
         return {"error": str(e)}
+
+import base64
+
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
+GITHUB_REPO = os.getenv("GITHUB_REPO", "capitancuttlefish/the-round-table")
+GITHUB_ALLOWED_FILES = {"index.html"}  # Keeps backend/Zone A walled off from Shoggoth
+
+def github_headers():
+    return {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "X-GitHub-Api-Version": "2026-03-10",
+        "Content-Type": "application/json",
+    }
+
+class ShoggothChatRequest(BaseModel):
+    message: str
+    target_file: str = "index.html"
+    history: list[dict] = []
+
+class ShoggothCommitRequest(BaseModel):
+    target_file: str = "index.html"
+    new_content: str
+    commit_message: str
+
+@app.post("/founder/shoggoth/propose")
+def shoggoth_propose(req: ShoggothChatRequest, _=Depends(require_founder)):
+    if req.target_file not in GITHUB_ALLOWED_FILES:
+        raise HTTPException(403, f"Shoggoth is only permitted to modify: {sorted(GITHUB_ALLOWED_FILES)}")
+    if not GITHUB_TOKEN:
+        return {"error": "GITHUB_TOKEN is not set in Render environment variables."}
+    api_key = os.getenv("MODEL_API_KEY")
+    if not api_key:
+        return {"error": "MODEL_API_KEY is not set in Render environment variables."}
+
+    # 1. Fetch current file from GitHub
+    gh_url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{req.target_file}"
+    try:
+        gh_req = urllib.request.Request(gh_url, headers=github_headers(), method="GET")
+        with urllib.request.urlopen(gh_req, timeout=20) as resp:
+            gh_data = json.loads(resp.read().decode("utf-8"))
+        current_content = base64.b64decode(gh_data["content"]).decode("utf-8")
+    except Exception as e:
+        return {"error": f"Failed to read {req.target_file} from GitHub: {e}"}
+
+    # 2. Ask Gemini to act as Shoggoth the developer
+    prompt = (
+        "You are Shoggoth, the interactive AI engineer for 'The Round Table'.\n"
+        f"The Founder wants to update `{req.target_file}`.\n\n"
+        f"Founder instruction: {req.message}\n\n"
+        "Rules:\n"
+        "- Preserve ALL existing working features (especially Zone A Off Switch, Founder Pass, and Council Chamber).\n"
+        "- Never remove or alter the 3-step Emergency Off Switch.\n"
+        "- Return ONLY valid JSON with these exact keys:\n"
+        '{"reply": "Brief explanation of what you changed", "commit_message": "Short git commit message", "updated_code": "FULL updated file contents"}'
+        f"\n\nCURRENT `{req.target_file}`:\n{current_content}"
+    )
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json"},
+    }
+    try:
+        ai_req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(ai_req, timeout=90) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        result = json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
+        return {
+            "reply": result.get("reply", "Proposed change ready."),
+            "commit_message": result.get("commit_message", f"Shoggoth update to {req.target_file}"),
+            "updated_code": result.get("updated_code", ""),
+            "target_file": req.target_file,
+        }
+    except Exception as e:
+        return {"error": f"AI generation error: {e}"}
+
+@app.post("/founder/shoggoth/commit")
+def shoggoth_commit(req: ShoggothCommitRequest, _=Depends(require_founder)):
+    if req.target_file not in GITHUB_ALLOWED_FILES:
+        raise HTTPException(403, f"Shoggoth is only permitted to modify: {sorted(GITHUB_ALLOWED_FILES)}")
+    if not GITHUB_TOKEN:
+        return {"error": "GITHUB_TOKEN is not set in Render environment variables."}
+
+    gh_url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{req.target_file}"
+    try:
+        # 1. Get latest SHA (required by GitHub to update an existing file)
+        get_req = urllib.request.Request(gh_url, headers=github_headers(), method="GET")
+        with urllib.request.urlopen(get_req, timeout=20) as resp:
+            sha = json.loads(resp.read().decode("utf-8"))["sha"]
+
+        # 2. Commit updated file
+        body = {
+            "message": req.commit_message,
+            "content": base64.b64encode(req.new_content.encode("utf-8")).decode("utf-8"),
+            "sha": sha,
+            "committer": {"name": "Shoggoth (Founder Console)", "email": "shoggoth@roundtable.local"},
+        }
+        put_req = urllib.request.Request(
+            gh_url,
+            data=json.dumps(body).encode("utf-8"),
+            headers=github_headers(),
+            method="PUT",
+        )
+        with urllib.request.urlopen(put_req, timeout=20) as resp:
+            res_data = json.loads(resp.read().decode("utf-8"))
+        return {"committed": True, "commit_url": res_data["commit"]["html_url"], "message": req.commit_message}
+    except Exception as e:
+        return {"error": f"GitHub commit failed: {e}"}
