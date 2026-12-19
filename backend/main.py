@@ -115,7 +115,7 @@ def seed_db():
 seed_db()
 
 # --- 4. APP, RATE-LIMIT GATEKEEPER & MULTI-MODEL ROUTER ---
-app = FastAPI(title="The Round Table API", version="0.6.0")
+app = FastAPI(title="The Round Table API", version="0.6.1")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -155,7 +155,6 @@ def check_user_limit(request: Request, x_founder_secret: Optional[str] = None):
         return True
 
     today = datetime.utcnow().strftime("%Y-%m-%d")
-    # Prune previous days so memory stays tiny
     stale_keys = [k for k in _daily_usage if k[1] != today]
     for k in stale_keys:
         _daily_usage.pop(k, None)
@@ -195,11 +194,13 @@ def _call_single_provider(
     max_tokens: int = 1800,
     timeout: int = 60,
 ) -> str:
+    scheme = "https://"
+
     if provider == "groq":
         key = os.getenv("GROQ_API_KEY", "").strip()
         if not key:
             raise RuntimeError("GROQ_API_KEY not set")
-        url = "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)"
+        url = scheme + "[api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)"
         body = {
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
@@ -211,7 +212,7 @@ def _call_single_provider(
         headers = {
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
-            "User-Agent": "TheRoundTable/0.6",
+            "User-Agent": "TheRoundTable/0.6.1",
         }
         req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -222,7 +223,7 @@ def _call_single_provider(
         key = os.getenv("OPENROUTER_API_KEY", "").strip()
         if not key:
             raise RuntimeError("OPENROUTER_API_KEY not set")
-        url = "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)"
+        url = scheme + "openrouter.ai/api/v1/chat/completions"
         body = {
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
@@ -234,7 +235,7 @@ def _call_single_provider(
         headers = {
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
-            "HTTP-Referer": "[https://capitancuttlefish.github.io/the-round-table/](https://capitancuttlefish.github.io/the-round-table/)",
+            "HTTP-Referer": scheme + "capitancuttlefish.github.io/the-round-table/",
             "X-Title": "The Round Table",
         }
         req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
@@ -246,7 +247,7 @@ def _call_single_provider(
         key = os.getenv("MODEL_API_KEY", "").strip()
         if not key:
             raise RuntimeError("MODEL_API_KEY not set")
-        url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model}:generateContent?key={key}"
+        url = scheme + f"[generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model}:generateContent?key={key}"
         gen_cfg: dict = {
             "temperature": 0.9,
             "maxOutputTokens": max_tokens,
@@ -436,7 +437,6 @@ def convene_council(
         elif isinstance(parsed, dict):
             dialogue = parsed.get("dialogue")
             if dialogue is None:
-                # Fallback if model used a slightly different top-level key
                 dialogue = next((v for v in parsed.values() if isinstance(v, list)), [])
         else:
             dialogue = []
@@ -458,7 +458,6 @@ def council_seat_turn(
     x_founder_secret: Optional[str] = Header(default=None),
 ):
     ensure_system_online(db)
-    # Only enforce per-turn check if no history yet (start of a manual round)
     if not req.history:
         check_user_limit(request, x_founder_secret)
 
@@ -523,7 +522,7 @@ def shoggoth_propose(req: ShoggothChatRequest, _=Depends(require_founder)):
         return {"error": "GITHUB_TOKEN is not set in Render environment variables."}
 
     # 1. Fetch current file from GitHub
-    gh_url = f"[https://api.github.com/repos/](https://api.github.com/repos/){GITHUB_REPO}/contents/{req.target_file}"
+    gh_url = "https://" + f"[api.github.com/repos/](https://api.github.com/repos/){GITHUB_REPO}/contents/{req.target_file}"
     try:
         gh_req = urllib.request.Request(gh_url, headers=github_headers(), method="GET")
         with urllib.request.urlopen(gh_req, timeout=120) as resp:
@@ -576,7 +575,7 @@ def shoggoth_commit(req: ShoggothCommitRequest, _=Depends(require_founder)):
     if not GITHUB_TOKEN:
         return {"error": "GITHUB_TOKEN is not set in Render environment variables."}
 
-    gh_url = f"[https://api.github.com/repos/](https://api.github.com/repos/){GITHUB_REPO}/contents/{req.target_file}"
+    gh_url = "https://" + f"[api.github.com/repos/](https://api.github.com/repos/){GITHUB_REPO}/contents/{req.target_file}"
     try:
         # 1. Get latest SHA (required by GitHub to update an existing file)
         get_req = urllib.request.Request(gh_url, headers=github_headers(), method="GET")
